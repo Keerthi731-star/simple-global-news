@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { checkRateLimit, checkGlobalDailyCap } from "@/lib/rateLimit";
+import {
+  checkRateLimit,
+  checkGlobalDailyCap,
+  recordGlobalDailyCall,
+} from "@/lib/rateLimit";
 import { GoogleGenAI } from "@google/genai";
 
 const UUID_REGEX =
@@ -59,16 +63,18 @@ function validateFeedback(raw: unknown): PracticeFeedback | null {
 
 export async function POST(req: NextRequest) {
   try {
-    const ip =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-    const rate = checkRateLimit(`practice:${ip}`, 20);
-    if (!rate.allowed) {
+    const rate = await checkRateLimit(req, "practice");
+    if (!rate.ok) {
       return NextResponse.json(
         {
           error:
+            rate.message ||
             "Too many practice requests. Please wait a bit before trying again.",
         },
-        { status: 429 }
+        {
+          status: rate.status,
+          headers: { "Retry-After": String(rate.retryAfterSec) },
+        }
       );
     }
 
@@ -94,10 +100,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!checkGlobalDailyCap(150)) {
+    const cap = await checkGlobalDailyCap("practice", 150);
+    if (!cap.allowed) {
       return NextResponse.json(
         {
           error:
+            cap.message ||
             "Daily fresh AI quota reached. Cached briefings remain available!",
         },
         { status: 429 }
@@ -127,7 +135,9 @@ export async function POST(req: NextRequest) {
     }
 
     const safeTopic = escapeDelimiterTags(article.title.slice(0, 220));
-    const safeCategory = escapeDelimiterTags(String(article.category ?? "General"));
+    const safeCategory = escapeDelimiterTags(
+      String(article.category ?? "General")
+    );
     const safeAnswer = escapeDelimiterTags(rawAnswer);
 
     const prompt = [
@@ -149,8 +159,13 @@ export async function POST(req: NextRequest) {
     ].join("\n");
 
     const ai = new GoogleGenAI({ apiKey });
+    const modelName =
+      process.env.GEMINI_MODEL ||
+      process.env.GEMINI_FALLBACK_MODEL ||
+      "gemini-2.5-flash";
+
     const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash-lite",
+      model: modelName,
       contents: prompt,
       config: { responseMimeType: "application/json" },
     });
@@ -173,19 +188,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    await recordGlobalDailyCall("practice", 150);
+
     return NextResponse.json({
       article_id: article.id,
       feedback,
     });
-} catch (err) {
-    console.error("Summarize API error:", err);
+  } catch (err) {
+    console.error("Practice API error:", err);
     return NextResponse.json(
       {
         error:
           err instanceof Error
-            ? `Summarize error: ${err.message}`
-            : "Could not generate explanation right now. Please retry.",
+            ? `Practice error: ${err.message}`
+            : "Could not generate feedback right now. Please retry.",
       },
       { status: 500 }
     );
-  }}
+  }
+}

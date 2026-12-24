@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { checkRateLimit, canConsumeDailyCap, recordGlobalDailyCall } from "@/lib/rateLimit";
+import {
+  checkRateLimit,
+  canConsumeDailyCap,
+  recordGlobalDailyCall,
+} from "@/lib/rateLimit";
 import { generateStructuredJSON } from "@/lib/aiClient";
 
 type SummaryPayload = {
@@ -24,16 +28,18 @@ function isValidSummary(data: unknown): data is SummaryPayload {
 
 export async function POST(req: NextRequest) {
   try {
-    const ip =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-    const rate = checkRateLimit(`summarize:${ip}`, 25);
-    if (!rate.allowed) {
+    const rate = await checkRateLimit(req, "summarize");
+    if (!rate.ok) {
       return NextResponse.json(
         {
           error:
+            rate.message ||
             "Too many summary requests. Please wait a bit before generating more.",
         },
-        { status: 429 }
+        {
+          status: rate.status,
+          headers: { "Retry-After": String(rate.retryAfterSec) },
+        }
       );
     }
 
@@ -61,10 +67,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ...existing, cached: true });
     }
 
-   if (!canConsumeDailyCap(150)) {
+    const cap = await canConsumeDailyCap("summarize", 150);
+    if (!cap.allowed) {
       return NextResponse.json(
         {
           error:
+            cap.message ||
             "Daily fresh AI quota reached. Cached briefings remain available!",
         },
         { status: 429 }
@@ -129,7 +137,8 @@ Return STRICT valid JSON with exact keys:
       },
       { onConflict: "article_id,language" }
     );
-    recordGlobalDailyCall(150);
+
+    await recordGlobalDailyCall("summarize", 150);
 
     return NextResponse.json({ ...cleanSummary, cached: false });
   } catch (err: unknown) {
