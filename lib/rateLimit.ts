@@ -104,3 +104,30 @@ export async function cleanupRateLimits(): Promise<void> {
   const { error } = await supabaseAdmin.from('rate_limits').delete().lt('window_start', cutoff);
   if (error) console.error('[rateLimit] cleanup failed', error);
 }
+export async function checkGlobalDailyCap(
+  route: Route = 'practice',
+  req?: Request,
+): Promise<{ allowed: boolean; remaining?: number; message?: string; retryAfterSec?: number }> {
+  if (!req) return { allowed: true };
+  const gate = await checkRateLimit(req, route);
+  if (!gate.ok) {
+    return {
+      allowed: false,
+      message: gate.message,
+      retryAfterSec: gate.retryAfterSec,
+    };
+  }
+  return { allowed: true };
+}
+
+export async function canConsumeDailyCap(
+  route: Route = 'summarize',
+  req?: Request,
+): Promise<{ allowed: boolean; message?: string; retryAfterSec?: number }> {
+  return checkGlobalDailyCap(route, req);
+}
+
+export async function recordGlobalDailyCall(route: Route = 'summarize', req?: Request): Promise<void> {
+  if (!req) return;
+  await recordSuccess(req, route);
+}
