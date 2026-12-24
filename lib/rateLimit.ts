@@ -105,29 +105,40 @@ export async function cleanupRateLimits(): Promise<void> {
   if (error) console.error('[rateLimit] cleanup failed', error);
 }
 export async function checkGlobalDailyCap(
-  route: Route = 'practice',
-  req?: Request,
-): Promise<{ allowed: boolean; remaining?: number; message?: string; retryAfterSec?: number }> {
-  if (!req) return { allowed: true };
-  const gate = await checkRateLimit(req, route);
-  if (!gate.ok) {
-    return {
-      allowed: false,
-      message: gate.message,
-      retryAfterSec: gate.retryAfterSec,
-    };
+  _key: string,
+  limit = 150,
+): Promise<{ allowed: boolean; remaining: number; message?: string; retryAfterSec?: number }> {
+  const dayStart = istDayStart();
+  try {
+    const count = await currentCount(`global_cap:${_key}`, dayStart);
+    const remaining = Math.max(0, limit - count);
+    if (count >= limit) {
+      return {
+        allowed: false,
+        remaining: 0,
+        message: "Today's new AI briefings are used up. Saved and cached briefings still work, and new ones open again tomorrow.",
+        retryAfterSec: Math.ceil((dayStart.getTime() + DAY_MS - Date.now()) / 1000),
+      };
+    }
+    return { allowed: true, remaining };
+  } catch (e) {
+    console.error('[rateLimit] checkGlobalDailyCap failed', e);
+    return { allowed: true, remaining: limit };
   }
-  return { allowed: true };
 }
 
 export async function canConsumeDailyCap(
-  route: Route = 'summarize',
-  req?: Request,
-): Promise<{ allowed: boolean; message?: string; retryAfterSec?: number }> {
-  return checkGlobalDailyCap(route, req);
+  key: string,
+  limit = 150,
+): Promise<{ allowed: boolean; remaining: number; message?: string; retryAfterSec?: number }> {
+  return checkGlobalDailyCap(key, limit);
 }
 
-export async function recordGlobalDailyCall(route: Route = 'summarize', req?: Request): Promise<void> {
-  if (!req) return;
-  await recordSuccess(req, route);
+export async function recordGlobalDailyCall(key: string, limit = 150): Promise<void> {
+  const dayStart = istDayStart();
+  try {
+    await consume(`global_cap:${key}`, dayStart, limit);
+  } catch (e) {
+    console.error('[rateLimit] recordGlobalDailyCall failed', e);
+  }
 }
