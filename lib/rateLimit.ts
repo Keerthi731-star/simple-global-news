@@ -104,13 +104,14 @@ export async function cleanupRateLimits(): Promise<void> {
   const { error } = await supabaseAdmin.from('rate_limits').delete().lt('window_start', cutoff);
   if (error) console.error('[rateLimit] cleanup failed', error);
 }
+
 export async function checkGlobalDailyCap(
-  _key: string,
+  key: string,
   limit = 150,
 ): Promise<{ allowed: boolean; remaining: number; message?: string; retryAfterSec?: number }> {
   const dayStart = istDayStart();
   try {
-    const count = await currentCount(`global_cap:${_key}`, dayStart);
+    const count = await currentCount(`global_cap:${key}`, dayStart);
     const remaining = Math.max(0, limit - count);
     if (count >= limit) {
       return {
